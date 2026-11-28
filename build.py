@@ -423,9 +423,9 @@ def scene_market():
 
 
 def mp(lon, lat):
-    """lon/lat -> page coords inside the map strip."""
+    """lon/lat -> strip-relative coords inside the map SVG's viewBox."""
     x = (lon + 180.0) / 360.0 * 1024.0
-    y = MAP_TOP + (75.0 - lat) / 135.0 * MAP_H
+    y = (78.0 - lat) / 138.0 * MAP_H
     return x, y
 
 
@@ -444,7 +444,8 @@ def scene_map():
         a('<line x1="%d" y1="0" x2="%d" y2="%d" stroke="#e4dfd6" stroke-width="1"/>' % (x, x, MAP_H))
     for y in range(0, MAP_H, 21):
         a('<line x1="0" y1="%d" x2="1024" y2="%d" stroke="#e4dfd6" stroke-width="1"/>' % (y, y))
-    land = "#dbd4c6"
+    land = "#d5cdbd"
+    a('<g id="mapland" data-role="mapland" fill="%s">' % land)
     a(poly([(-168, 65), (-140, 70), (-120, 72), (-95, 73), (-80, 70), (-60, 60), (-55, 50),
             (-65, 45), (-70, 42), (-75, 35), (-81, 25), (-97, 26), (-105, 20), (-115, 30),
             (-125, 40), (-130, 55), (-140, 60)], land))
@@ -461,6 +462,7 @@ def scene_map():
     a(poly([(95, 10), (120, 20), (140, 0), (120, -8), (100, -5)], land))
     a(poly([(114, -22), (130, -12), (145, -15), (153, -28), (145, -38), (130, -32), (115, -34)], land))
     a(poly([(170, -35), (178, -38), (174, -45), (167, -46)], land))
+    a('</g>')
     a('</svg>')
     return "".join(p)
 
@@ -490,11 +492,16 @@ def tile(num, x, y, w, h, scene, hl_size, dek_size, dek_w, with_dek, scene_h=0):
         o.append('<div class="abs" style="left:0;top:0;width:%dpx;height:%dpx;overflow:hidden">%s</div>'
                  % (w, scene_h, scene))
     ty = scene_h + 2
+    # Same story numeral convention as the lead block: bold red sans at the
+    # tile's left edge, with the place line shifted 18px right, as on tile 1.
+    o.append('<div class="abs" data-role="tilenum" data-num="%d" style="left:0;top:%dpx;'
+             'font:700 7.6px/8px %s;color:%s">%d</div>'
+             % (num, ty, SANS, RED, num))
     has_label = bool(s.get("label"))
     # reserve room on the right for the day-label badge; place text is clipped
     # the widest badge ("THURSDAY DATA") needs ~77 px plus a gap
-    place_w = (w - int(6.4 * len(s["label"]) + 12) - 2) if has_label else w
-    o.append('<div class="abs" data-role="tileplace" style="left:0;top:%dpx;width:%dpx;'
+    place_w = (w - int(6.4 * len(s["label"]) + 12) - 18) if has_label else (w - 18)
+    o.append('<div class="abs" data-role="tileplace" style="left:18px;top:%dpx;width:%dpx;'
              'font:700 7.6px/1 %s;letter-spacing:1.1px;color:%s;white-space:nowrap;overflow:hidden">%s</div>'
              % (ty, place_w, SANS, RED, esc(s["place"])))
     if has_label:
@@ -668,7 +675,7 @@ MEASURE_SCRIPT = """
 <pre id="layout-report" style="position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;overflow:hidden;font:4px/1 monospace"></pre>
 <script>
 window.__measure = function () {
-  var out = { boxes: [], text: [], warnings: [], widest: null };
+  var out = { boxes: [], text: [], warnings: [], widest: null, tilenums: [], land: null };
   var nodes = document.querySelectorAll('[data-role]');
   for (var i = 0; i < nodes.length; i++) {
     var el = nodes[i];
@@ -706,6 +713,70 @@ window.__measure = function () {
       }
     }
   }
+  // Every pictured tile 2..15 must carry its own numeral, inside the tile
+  // box, clear of the place text and the day-label badge.
+  var tiles = document.querySelectorAll('[data-role="tile"]');
+  for (var k = 0; k < tiles.length; k++) {
+    var tile = tiles[k];
+    var tn = tile.getAttribute('data-num');
+    var tb = tile.getBoundingClientRect();
+    var numEl = tile.querySelector('[data-role="tilenum"]');
+    var placeEl = tile.querySelector('[data-role="tileplace"]');
+    var labelEl = tile.querySelector('[data-role="label"]');
+    var nr = numEl ? numEl.getBoundingClientRect() : null;
+    var pr = placeEl ? placeEl.getBoundingClientRect() : null;
+    var lr = labelEl ? labelEl.getBoundingClientRect() : null;
+    function hit(a, b) {
+      if (!a || !b) return false;
+      return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
+             Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+    }
+    var rec = { num: tn, text: numEl ? numEl.textContent.trim() : null,
+                hasNum: !!numEl, textRole: placeEl ? placeEl.textContent.trim() : null,
+                inside: !!(nr && nr.left >= tb.left - 0.5 && nr.top >= tb.top - 0.5 &&
+                           nr.right <= tb.right + 0.5 && nr.bottom <= tb.bottom + 0.5),
+                hitsPlace: hit(nr, pr), hitsLabel: hit(nr, lr),
+                placeOneLine: !!(placeEl && placeEl.scrollHeight <= placeEl.clientHeight + 1) };
+    out.tilenums.push(rec);
+    if (rec.text !== String(tn)) {
+      out.warnings.push('tile numeral #' + tn + ' reads "' + rec.text + '"');
+    }
+    if (!rec.inside) { out.warnings.push('tile numeral #' + tn + ' outside tile box'); }
+    if (rec.hitsPlace) { out.warnings.push('tile numeral #' + tn + ' touches place text'); }
+    if (rec.hitsLabel) { out.warnings.push('tile numeral #' + tn + ' touches day label'); }
+    if (!rec.placeOneLine) { out.warnings.push('tile place #' + tn + ' wraps'); }
+  }
+
+  // The land group must be inside the map strip and cover at least 15%.
+  var mapBox = document.querySelector('[data-role="map"]');
+  var landGroup = document.querySelector('#mapland');
+  if (mapBox && landGroup) {
+    var mb = mapBox.getBoundingClientRect();
+    var lb = landGroup.getBoundingClientRect();
+    out.land = { x: lb.x, y: lb.y, w: lb.width, h: lb.height,
+                 inside: lb.left >= mb.left - 0.5 && lb.top >= mb.top - 0.5 &&
+                         lb.right <= mb.right + 0.5 && lb.bottom <= mb.bottom + 0.5,
+                 frac: (lb.width * lb.height) / (mb.width * mb.height),
+                 fill: landGroup.getAttribute('fill') };
+    if (!out.land.inside) { out.warnings.push('land group outside map strip'); }
+    if (out.land.frac < 0.15) {
+      out.warnings.push('land bbox covers only ' + (out.land.frac * 100).toFixed(1) + '% of map strip');
+    }
+  } else {
+    out.warnings.push('map land group missing');
+  }
+
+  // Every pin box, at full size, stays >=1px clear of all canvas edges.
+  var pins = document.querySelectorAll('[data-role="pin"]');
+  for (var j = 0; j < pins.length; j++) {
+    var p = pins[j].getBoundingClientRect();
+    if (p.left < 1 || p.top < 1 || p.right > 1023 || p.bottom > 1023) {
+      out.warnings.push('pin #' + pins[j].getAttribute('data-num') + ' touches canvas edge ' +
+        'L=' + p.left.toFixed(1) + ' T=' + p.top.toFixed(1) +
+        ' R=' + p.right.toFixed(1) + ' B=' + p.bottom.toFixed(1));
+    }
+  }
+
   document.getElementById('layout-report').textContent = 'REPORTJSON' + JSON.stringify(out) + 'ENDREPORT';
   document.title = 'measured';
   return out;
@@ -953,7 +1024,7 @@ def band_report():
 
 
 LEAF_ROLES = {"headline", "dek", "leadhead", "leaddek", "brieftxt", "briefcity", "brieffig",
-              "briefnum", "chip", "date", "date2", "leadplace", "leadnum", "maplabel",
+              "briefnum", "chip", "date", "date2", "leadplace", "leadnum", "tilenum", "maplabel",
               "dcrow", "brand", "foothead", "mastcount", "tileplace", "label", "stat"}
 
 # containers whose rects legitimately contain their children
@@ -1073,6 +1144,49 @@ def audit(report):
         gap = ranges["date2"]["y"] - (ranges["date"]["y"] + ranges["date"]["h"])
         if gap < 4:
             problems.append("date lines only %.1f px apart" % gap)
+
+    # 13. every pictured tile 2..15 has its own numeral, inside the tile and
+    #     clear of both the place line and any day-label badge
+    tnums = report.get("tilenums", [])
+    expected = {str(n): str(n) for n in range(2, 16)}
+    got = {rec["num"]: rec for rec in tnums}
+    if set(got) != set(expected):
+        problems.append("tile numerals: %s" % sorted(got))
+    for n in sorted(expected):
+        rec = got.get(n)
+        if not rec:
+            problems.append("tile %s has no numeral" % n)
+            continue
+        if rec.get("text") != expected[n]:
+            problems.append("tile %s numeral reads %r" % (n, rec.get("text")))
+        if not rec.get("inside"):
+            problems.append("tile %s numeral outside its tile box" % n)
+        if rec.get("hitsPlace"):
+            problems.append("tile %s numeral touches the place text" % n)
+        if rec.get("hitsLabel"):
+            problems.append("tile %s numeral touches the day label" % n)
+        if not rec.get("placeOneLine"):
+            problems.append("tile %s place text wraps" % n)
+
+    # 14. land group inside the map strip, covering >=15% of its bounding box
+    land = report.get("land")
+    if not land:
+        problems.append("no map land measurement")
+    else:
+        if not land.get("inside"):
+            problems.append("land group outside map strip: %.1f,%.1f %.1fx%.1f"
+                            % (land["x"], land["y"], land["w"], land["h"]))
+        if land.get("frac", 0) < 0.15:
+            problems.append("land bbox covers only %.1f%% of map strip" % (100 * land["frac"]))
+        if land.get("fill", "").lower() != "#d5cdbd":
+            problems.append("land fill is %r, want #d5cdbd" % land.get("fill"))
+
+    # 15. every pin has >=1px clear space to each canvas edge
+    for b in boxes:
+        if b["role"] == "pin" and (b["x"] < 1 or b["y"] < 1 or
+                                   b["x"] + b["w"] > 1023 or b["y"] + b["h"] > 1023):
+            problems.append("pin #%s insufficient edge clearance: %.1f,%.1f %.1fx%.1f"
+                            % (b["num"], b["x"], b["y"], b["w"], b["h"]))
 
     return problems
 
