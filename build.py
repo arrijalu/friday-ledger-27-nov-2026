@@ -531,10 +531,10 @@ def build_html():
       'letter-spacing:2.2px">A ONE-PAGE EDITION OF THE DAY &middot; 40 STORIES</div>' % SANS)
     # red date block, right, hanging below the bar
     a('<div class="abs" data-role="dateblock" style="left:560px;top:0;width:464px;height:%dpx;background:%s"></div>' % (B["date_h"], RED))
-    a('<div class="abs" data-role="date" style="left:580px;top:0;width:430px;height:98px;'
-      'font:700 86px/98px %s;color:%s;letter-spacing:0.5px;white-space:nowrap">FRIDAY</div>' % (SANS, WHITE))
-    a('<div class="abs" data-role="date2" style="left:582px;top:97px;width:430px;height:46px;'
-      'font:700 40px/46px %s;color:%s;letter-spacing:0.2px;white-space:nowrap">27 NOVEMBER 2026</div>'
+    a('<div class="abs" data-role="date" style="left:576px;top:2px;width:436px;height:94px;'
+      'font:700 82px/94px %s;color:%s;letter-spacing:0px;white-space:nowrap">FRIDAY</div>' % (SANS, WHITE))
+    a('<div class="abs" data-role="date2" style="left:578px;top:99px;width:436px;height:42px;'
+      'font:700 34px/42px %s;color:%s;letter-spacing:-0.4px;white-space:nowrap">27 NOVEMBER 2026</div>'
       % (SANS, WHITE))
     # rule + counts under the bar
     a('<div class="abs" style="left:0;top:%dpx;width:596px;height:2px;background:%s"></div>' % (B["mast_h"], INK))
@@ -668,7 +668,7 @@ MEASURE_SCRIPT = """
 <pre id="layout-report" style="position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;overflow:hidden;font:4px/1 monospace"></pre>
 <script>
 window.__measure = function () {
-  var out = { boxes: [], text: [], warnings: [] };
+  var out = { boxes: [], text: [], warnings: [], widest: null };
   var nodes = document.querySelectorAll('[data-role]');
   for (var i = 0; i < nodes.length; i++) {
     var el = nodes[i];
@@ -689,6 +689,21 @@ window.__measure = function () {
         out.warnings.push('overflow-x ' + role + ' #' + (rec.num || '') + ' sw=' + el.scrollWidth + ' cw=' + el.clientWidth);
       }
       if (fs < 7.5) { out.warnings.push('small-type ' + role + ' #' + (rec.num || '') + ' ' + fs.toFixed(2)); }
+
+      // Measure the painted text range, not just the element box: a nowrap
+      // span can paint far beyond its declared width without changing r.width.
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var rr = range.getBoundingClientRect();
+      var rec2 = { role: role, num: el.getAttribute('data-num'),
+                   x: rr.x, y: rr.y, w: rr.width, h: rr.height, fs: fs };
+      out.text[out.text.length - 1].range = rec2;
+      if (!out.widest || rr.width > out.widest.w) { out.widest = rec2; }
+      if (rr.right > 1018 || rr.bottom > 1018 || rr.left < 0 || rr.top < 0) {
+        out.warnings.push('text-range outside safe area ' + role + ' #' + (rec.num || '') +
+          ' L=' + rr.left.toFixed(1) + ' T=' + rr.top.toFixed(1) +
+          ' R=' + rr.right.toFixed(1) + ' B=' + rr.bottom.toFixed(1));
+      }
     }
   }
   document.getElementById('layout-report').textContent = 'REPORTJSON' + JSON.stringify(out) + 'ENDREPORT';
@@ -1041,6 +1056,23 @@ def audit(report):
         for t in report["text"]:
             if t["role"] == "stat" and (t["y"] + t["h"] > hi + 0.5 or t["y"] < lo - 0.5):
                 problems.append("stat text outside band: y=%.1f..%.1f" % (t["y"], t["y"] + t["h"]))
+
+    # 11. every painted text range inside the 6 px safe area
+    for t in report["text"]:
+        q = t.get("range")
+        if not q:
+            problems.append("no text range for %s" % t["role"])
+            continue
+        if q["x"] < 0 or q["y"] < 0 or q["x"] + q["w"] > 1018 or q["y"] + q["h"] > 1018:
+            problems.append("text range outside safe area: %s L=%.1f T=%.1f R=%.1f B=%.1f"
+                            % (t["role"], q["x"], q["y"], q["x"] + q["w"], q["y"] + q["h"]))
+
+    # 12. the two date lines do not touch
+    ranges = {t["role"]: t.get("range") for t in report["text"] if t["role"] in ("date", "date2")}
+    if ranges.get("date") and ranges.get("date2"):
+        gap = ranges["date2"]["y"] - (ranges["date"]["y"] + ranges["date"]["h"])
+        if gap < 4:
+            problems.append("date lines only %.1f px apart" % gap)
 
     return problems
 
